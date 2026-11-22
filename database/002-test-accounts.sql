@@ -23,7 +23,7 @@ IF NOT EXISTS (SELECT 1 FROM Users WHERE Username = N'ana')
 
 IF NOT EXISTS (SELECT 1 FROM Users WHERE Username = N'carlo')
     INSERT INTO Users (FullName, Email, Username, PasswordHash, [Role])
-    VALUES (N'Carlo Mendoza', N'carlo@booknest.ph', N'carlo', N'carlo123', 'admin');
+    VALUES (N'Jade Paeste', N'Jade@booknest.com', N'Jade', N'Jade123', 'admin');
 GO
 
 SELECT UserId, Username, [Role] FROM Users ORDER BY UserId;

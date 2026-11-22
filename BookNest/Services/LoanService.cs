@@ -22,6 +22,7 @@ public class LoanState
 
 public class ReturnFine
 {
+    public int FineId { get; set; }
     public decimal Amount { get; set; }
     public int DaysLate { get; set; }
 }
@@ -168,10 +169,10 @@ public class LoanService(DatabaseConnection _context, IOptions<LoanSettings> opt
             new { loanId, rate = _settings.FineRatePerDay }, tx);
 
         var fine = await db.QuerySingleOrDefaultAsync<ReturnFine>(
-            @"SELECT f.Amount, DATEDIFF(DAY, l.DueDate, l.ReturnedAt) AS DaysLate
-              FROM Fines f JOIN Loans l ON l.LoanId = f.LoanId
-              WHERE f.LoanId = @loanId",
-            new { loanId }, tx);
+    @"SELECT f.FineId, f.Amount, DATEDIFF(DAY, l.DueDate, l.ReturnedAt) AS DaysLate
+      FROM Fines f JOIN Loans l ON l.LoanId = f.LoanId
+      WHERE f.LoanId = @loanId",
+    new { loanId }, tx);
 
         // The first person waiting for this book becomes 'ready' (the copy is held for them)
         await db.ExecuteAsync(
@@ -189,6 +190,7 @@ public class LoanService(DatabaseConnection _context, IOptions<LoanSettings> opt
             returnedLate = fine is not null,
             daysLate = fine?.DaysLate ?? 0,
             fineAmount = fine?.Amount ?? 0m,
+            fineId = fine?.FineId,
         });
     }
 }
