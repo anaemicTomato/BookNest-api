@@ -1,4 +1,5 @@
 ﻿using BookNest.Data;
+using BookNest.DTOs;
 using BookNest.DTOs.StaffDTOs;
 using BookNest.Extensions;
 using BookNest.Services;
@@ -18,6 +19,8 @@ namespace BookNest.Controllers
     public class StaffController(
         DatabaseConnection _context,
         LoanService loanService,
+        RegistrationService registrations,
+        MemberAccountService memberAccounts,
         IOptions<LoanSettings> loanOptions,
         ActivityLogger activity) : ControllerBase
     {
@@ -89,7 +92,7 @@ namespace BookNest.Controllers
             search = Clean(search);
             using var db = _context.CreateConnection();
             var rows = await db.QueryAsync<StaffMemberDTO>(
-                @"SELECT u.UserId AS Id, u.FullName, u.Email, u.IsActive,
+                @"SELECT u.UserId AS Id, u.FullName, u.Email, u.Username, u.IsActive,
                          (SELECT COUNT(*) FROM Loans l
                           WHERE l.UserId = u.UserId AND l.ReturnedAt IS NULL) AS BooksOut,
                          CAST(CASE WHEN EXISTS (SELECT 1 FROM Loans l
@@ -101,6 +104,7 @@ namespace BookNest.Controllers
                                    WHERE l.UserId = u.UserId AND f.IsPaid = 0), 0) AS UnpaidFines
                   FROM Users u
                   WHERE u.[Role] = 'member'
+                    AND u.ApprovalStatus = 'approved'
                     AND (@search IS NULL
                          OR u.FullName LIKE N'%' + @search + N'%'
                          OR u.Email LIKE N'%' + @search + N'%'
@@ -109,6 +113,39 @@ namespace BookNest.Controllers
                 new { search });
             return Ok(rows);
         }
+
+        //gikan dri naay gidungag si Aivan ninjas
+        [HttpGet("registrations")]
+        public async Task<IActionResult> PendingRegistrations()
+        {
+            using var db = _context.CreateConnection();
+            var rows = await db.QueryAsync<PendingRegistrationDTO>(
+                @"SELECT UserId AS Id, FullName, Email, Username
+          FROM Users
+          WHERE [Role] = 'member' AND ApprovalStatus = 'pending'
+          ORDER BY UserId");
+            return Ok(rows);
+        }
+
+        [HttpPost("registrations/{id:int}/approve")]
+        public async Task<IActionResult> ApproveRegistration(int id) =>
+            (await registrations.DecideAsync(User.GetUserId(), id, true)).ToActionResult();
+
+        [HttpPost("registrations/{id:int}/reject")]
+        public async Task<IActionResult> RejectRegistration(int id) =>
+            (await registrations.DecideAsync(User.GetUserId(), id, false)).ToActionResult();
+
+        // dri ra taman gi add ni Aivan
+
+        // A staff member or admin adds a member. The account is approved right away.
+        [HttpPost("members")]
+        public async Task<IActionResult> CreateMember(CreateMemberRequestDTO dto) =>
+            (await memberAccounts.CreateAsync(User.GetUserId(), dto)).ToActionResult();
+
+        // Edit a member's name and email, and optionally set a new password.
+        [HttpPut("members/{id:int}")]
+        public async Task<IActionResult> UpdateMember(int id, UpdateMemberRequestDTO dto) =>
+            (await memberAccounts.UpdateAsync(User.GetUserId(), id, dto)).ToActionResult();
 
         [HttpPut("members/{id:int}/active")]
         public async Task<IActionResult> SetMemberActive(int id, SetActiveRequestDTO dto)
@@ -152,7 +189,7 @@ namespace BookNest.Controllers
         {
             using var db = _context.CreateConnection();
             var isActive = await db.QuerySingleOrDefaultAsync<bool?>(
-                "SELECT IsActive FROM Users WHERE UserId = @UserId AND [Role] = 'member'",
+                "SELECT IsActive FROM Users WHERE UserId = @UserId AND [Role] = 'member' AND ApprovalStatus = 'approved'",
                 new { dto.UserId });
 
             if (isActive is null) return NotFound(new { message = "Member not found." });

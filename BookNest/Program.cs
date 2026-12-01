@@ -21,6 +21,8 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.Configure<LoanSettings>(builder.Configuration.GetSection("LoanSettings"));
 builder.Services.AddScoped<LoanService>();
 builder.Services.AddScoped<StaffAccountService>();
+builder.Services.AddScoped<RegistrationService>();
+builder.Services.AddScoped<MemberAccountService>();
 builder.Services.AddScoped<ActivityLogger>();
 
 builder.Services.AddSwaggerGen(options =>

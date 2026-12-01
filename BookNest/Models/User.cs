@@ -9,5 +9,7 @@
         public string PasswordHash { get; set; } = string.Empty;
         public string Role { get; set; } = "member";
         public bool IsActive { get; set; } = true;
+        // "pending" (waiting for staff), "approved" (can log in) or "rejected"
+        public string ApprovalStatus { get; set; } = "approved";
     }
 }

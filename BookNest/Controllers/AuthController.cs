@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.Data;
 using Microsoft.AspNetCore.Mvc;
 using BookNest.DTOs;
+using BookNest.Extensions;
 using Dapper;
 
 namespace BookNest.Controllers
@@ -17,11 +18,13 @@ namespace BookNest.Controllers
         private readonly PasswordHasher<User> _hasher = new();
         private readonly DatabaseConnection _context;
         private readonly TokenService _tokenService;
+        private readonly RegistrationService _registration;
 
-        public AuthController(DatabaseConnection context, TokenService tokenService)
+        public AuthController(DatabaseConnection context, TokenService tokenService, RegistrationService registration)
         {
             _context = context;
             _tokenService = tokenService;
+            _registration = registration;
         }
 
         [HttpPost("login")]
@@ -29,7 +32,7 @@ namespace BookNest.Controllers
         {
             using var db = _context.CreateConnection();
             var user = await db.QuerySingleOrDefaultAsync<User>(
-                @"SELECT UserId, FullName, Email, Username, PasswordHash, [Role], IsActive
+                @"SELECT UserId, FullName, Email, Username, PasswordHash, [Role], IsActive, ApprovalStatus
               FROM Users WHERE Username = @Username AND IsActive = 1",
                 new { dto.Username });
 
@@ -38,6 +41,14 @@ namespace BookNest.Controllers
 
             if (dto.Password != user.PasswordHash)
                 return Unauthorized(new { message = "Invalid username or password." });
+
+            // The password is right, so it is safe to tell this person where their registration stands.
+            // (Checking after the password means a stranger cannot find out which usernames are pending.)
+            if (user.ApprovalStatus == "pending")
+                return StatusCode(403, new { message = "Your account is still waiting for approval by library staff. Please try again later." });
+
+            if (user.ApprovalStatus == "rejected")
+                return StatusCode(403, new { message = "Your registration was not approved. Please ask the library desk for help." });
 
             // Generate the JWT
             var token = _tokenService.GenerateToken(user);
@@ -51,28 +62,10 @@ namespace BookNest.Controllers
             });
         }
 
-        //[HttpPost("register")]
-        //public async Task<IActionResult> Register(RegisterRequest req)
-        //{
-        //    if (string.IsNullOrWhiteSpace(req.FullName) || string.IsNullOrWhiteSpace(req.Email) ||
-        //        string.IsNullOrWhiteSpace(req.Username) || req.Password is null || req.Password.Length < 8)
-        //        return BadRequest(new { message = "Fill in every field. The password needs at least 8 characters." });
-
-        //    using var db = factory.Create();
-        //    var taken = await db.ExecuteScalarAsync<int>(
-        //        "SELECT COUNT(1) FROM Users WHERE Username = @Username OR Email = @Email",
-        //        new { req.Username, req.Email });
-        //    if (taken > 0)
-        //        return Conflict(new { message = "That username or email is already in use." });
-
-        //    var hash = _hasher.HashPassword(new AppUser(), req.Password);
-        //    await db.ExecuteAsync(
-        //        @"INSERT INTO Users (FullName, Email, Username, PasswordHash, [Role])
-        //      VALUES (@FullName, @Email, @Username, @PasswordHash, 'member')",
-        //        new { req.FullName, req.Email, req.Username, PasswordHash = hash });
-
-        //    return Ok();
-        //}
+        // A new member signs up. The account starts as "pending" until staff approve it.
+        [HttpPost("register")]
+        public async Task<IActionResult> Register(RegisterRequestDTO dto) =>
+            (await _registration.RegisterAsync(dto)).ToActionResult();
 
         //private bool PasswordMatches(User user, string password)
         //{
