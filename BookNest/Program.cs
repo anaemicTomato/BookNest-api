@@ -1,5 +1,8 @@
 using BookNest.Data;
+using BookNest.Mappings;
 using BookNest.Middleware;
+using BookNest.Repositories;
+using BookNest.Repositories.Interfaces;
 using BookNest.Services;
 using BookNest.Settings;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -19,6 +22,21 @@ builder.Services.AddControllers()
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.Configure<LoanSettings>(builder.Configuration.GetSection("LoanSettings"));
+
+// Repositories (SQL, models only)
+builder.Services.AddScoped<IBookRepository, BookRepository>();
+builder.Services.AddScoped<ICategoryRepository, CategoryRepository>();
+builder.Services.AddScoped<IUserRepository, UserRepository>();
+builder.Services.AddScoped<IAdminRepository, AdminRepository>();
+builder.Services.AddScoped<ILoanRepository, LoanRepository>();
+builder.Services.AddScoped<IFineRepository, FineRepository>();
+builder.Services.AddScoped<IReservationRepository, ReservationRepository>();
+builder.Services.AddScoped<IStaffRepository, StaffRepository>();
+
+// Mapster: the few places where a model and its DTO use different property names
+MapsterConfig.Register();
+
+// Services
 builder.Services.AddScoped<LoanService>();
 builder.Services.AddScoped<StaffAccountService>();
 builder.Services.AddScoped<RegistrationService>();

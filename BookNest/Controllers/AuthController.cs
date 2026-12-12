@@ -1,13 +1,9 @@
-﻿using BookNest.Data;
-using BookNest.Models;
-using BookNest.Services;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.Data;
-using Microsoft.AspNetCore.Mvc;
-using BookNest.DTOs;
+﻿using BookNest.DTOs;
 using BookNest.Extensions;
-using Dapper;
+using BookNest.Repositories.Interfaces;
+using BookNest.Services;
+using Mapster;
+using Microsoft.AspNetCore.Mvc;
 
 namespace BookNest.Controllers
 {
@@ -15,14 +11,16 @@ namespace BookNest.Controllers
     [ApiController]
     public class AuthController : ControllerBase
     {
-        private readonly PasswordHasher<User> _hasher = new();
-        private readonly DatabaseConnection _context;
+        private readonly IUserRepository _userRepository;
         private readonly TokenService _tokenService;
         private readonly RegistrationService _registration;
 
-        public AuthController(DatabaseConnection context, TokenService tokenService, RegistrationService registration)
+        public AuthController(
+            IUserRepository userRepository,
+            TokenService tokenService,
+            RegistrationService registration)
         {
-            _context = context;
+            _userRepository = userRepository;
             _tokenService = tokenService;
             _registration = registration;
         }
@@ -30,15 +28,13 @@ namespace BookNest.Controllers
         [HttpPost("login")]
         public async Task<IActionResult> Login(LoginRequestDTO dto)
         {
-            using var db = _context.CreateConnection();
-            var user = await db.QuerySingleOrDefaultAsync<User>(
-                @"SELECT UserId, FullName, Email, Username, PasswordHash, [Role], IsActive, ApprovalStatus
-              FROM Users WHERE Username = @Username AND IsActive = 1",
-                new { dto.Username });
+            var user = await _userRepository.GetActiveByUsernameAsync(dto.Username);
 
             if (user == null)
                 return Unauthorized(new { message = "Invalid username or password." });
 
+            // The password is stored as typed for now (same as the test accounts and StaffAccountService).
+            // When this moves to PasswordHasher, change ToStoredPassword in RegistrationService too.
             if (dto.Password != user.PasswordHash)
                 return Unauthorized(new { message = "Invalid username or password." });
 
@@ -51,33 +47,15 @@ namespace BookNest.Controllers
                 return StatusCode(403, new { message = "Your registration was not approved. Please ask the library desk for help." });
 
             // Generate the JWT
-            var token = _tokenService.GenerateToken(user);
+            var response = user.Adapt<AuthResponseDTO>();   // Username, FullName, Role match by name
+            response.Token = _tokenService.GenerateToken(user);
 
-            return Ok(new AuthResponseDTO
-            {
-                Token = token,
-                Username = user.Username,
-                FullName = user.FullName,
-                Role = user.Role
-            });
+            return Ok(response);
         }
 
         // A new member signs up. The account starts as "pending" until staff approve it.
         [HttpPost("register")]
         public async Task<IActionResult> Register(RegisterRequestDTO dto) =>
             (await _registration.RegisterAsync(dto)).ToActionResult();
-
-        //private bool PasswordMatches(User user, string password)
-        //{
-        //    try
-        //    {
-        //        return _hasher.VerifyHashedPassword(user, user.PasswordHash, password)
-        //               != PasswordVerificationResult.Failed;
-        //    }
-        //    catch (FormatException)
-        //    {
-        //        return false;   // the sample users in the SQL script have a placeholder hash
-        //    }
-        //}
     }
 }

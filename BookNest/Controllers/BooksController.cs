@@ -1,29 +1,38 @@
-﻿using BookNest.Data;
+﻿using BookNest.DTOs;
 using BookNest.Extensions;
-using BookNest.Models;
+using BookNest.Repositories.Interfaces;
 using BookNest.Services;
-using BookNest.Extensions;
-using BookNest.Services;
-using Dapper;
+using Mapster;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Mvc;
-using BookNest.DTOs;
 
 namespace BookNest.Controllers;
 
 [ApiController]
 [Route("api/books")]
 [Authorize]
-public class BooksController(DatabaseConnection _context, LoanService loanService) : ControllerBase
+public class BooksController : ControllerBase
 {
+    private readonly IBookRepository _bookRepository;
+    private readonly ICategoryRepository _categoryRepository;
+    private readonly LoanService _loanService;
+
+    public BooksController(
+        IBookRepository bookRepository,
+        ICategoryRepository categoryRepository,
+        LoanService loanService)
+    {
+        _bookRepository = bookRepository;
+        _categoryRepository = categoryRepository;
+        _loanService = loanService;
+    }
+
     [HttpGet("/api/categories")]   // the leading slash makes this route absolute
     public async Task<IActionResult> Categories()
     {
-        using var db = _context.CreateConnection();
-        var rows = await db.QueryAsync<CategoryItemDTO>(
-            "SELECT CategoryId AS Id, Name FROM Categories ORDER BY Name");
-        return Ok(rows);
+        var categories = await _categoryRepository.GetAllAsync();
+
+        return Ok(categories.Adapt<List<CategoryItemDTO>>());
     }
 
     [HttpGet]
@@ -31,57 +40,31 @@ public class BooksController(DatabaseConnection _context, LoanService loanServic
     {
         search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
 
-        using var db = _context.CreateConnection();
-        var rows = await db.QueryAsync<BookListItemDTO>(
-            @"SELECT b.BookId AS Id, b.Title, b.Author, c.Name AS Category, b.AvailableCopies
-              FROM Books b
-              JOIN Categories c ON c.CategoryId = b.CategoryId
-              WHERE b.IsArchived = 0
-                AND (@categoryId IS NULL OR b.CategoryId = @categoryId)
-                AND (@search IS NULL OR b.Title LIKE N'%' + @search + N'%'
-                                     OR b.Author LIKE N'%' + @search + N'%')
-              ORDER BY b.Title",
-            new { search, categoryId });
-        return Ok(rows);
+        var books = await _bookRepository.SearchAsync(search, categoryId, includeArchived: false);
+
+        return Ok(books.Adapt<List<BookListItemDTO>>());
     }
 
     [HttpGet("{id:int}")]
     public async Task<IActionResult> Details(int id)
     {
-        var userId = User.GetUserId();
-        using var db = _context.CreateConnection();
+        var book = await _bookRepository.GetDetailsAsync(id, User.GetUserId());
 
-        var book = await db.QuerySingleOrDefaultAsync<BookDetailDTO>(
-            @"SELECT b.BookId AS Id, b.Title, b.Author, b.Isbn, c.Name AS Category,
-                     b.TotalCopies, b.AvailableCopies,
-                     CAST(CASE WHEN EXISTS (SELECT 1 FROM Loans l
-                                            WHERE l.UserId = @userId AND l.BookId = b.BookId AND l.ReturnedAt IS NULL)
-                               THEN 1 ELSE 0 END AS BIT) AS HasLoan,
-                     CAST(CASE WHEN EXISTS (SELECT 1 FROM Reservations r
-                                            WHERE r.UserId = @userId AND r.BookId = b.BookId
-                                              AND r.[Status] IN ('waiting', 'ready'))
-                               THEN 1 ELSE 0 END AS BIT) AS HasReservation,
-                     CAST(CASE WHEN b.AvailableCopies > (SELECT COUNT(*) FROM Reservations r2
-                                                         WHERE r2.BookId = b.BookId AND r2.[Status] = 'ready')
-                                 OR EXISTS (SELECT 1 FROM Reservations r3
-                                            WHERE r3.BookId = b.BookId AND r3.UserId = @userId
-                                              AND r3.[Status] = 'ready')
-                               THEN 1 ELSE 0 END AS BIT) AS CanBorrow
-              FROM Books b
-              JOIN Categories c ON c.CategoryId = b.CategoryId
-              WHERE b.BookId = @id AND b.IsArchived = 0",
-            new { id, userId });
+        if (book == null)
+        {
+            return NotFound(new { message = "Book not found." });
+        }
 
-        return book is null ? NotFound(new { message = "Book not found." }) : Ok(book);
+        return Ok(book.Adapt<BookDetailDTO>());
     }
 
     [HttpPost("{id:int}/borrow")]
     [Authorize(Roles = "member")]
     public async Task<IActionResult> Borrow(int id) =>
-        (await loanService.BorrowAsync(User.GetUserId(), id)).ToActionResult();
+        (await _loanService.BorrowAsync(User.GetUserId(), id)).ToActionResult();
 
     [HttpPost("{id:int}/reserve")]
     [Authorize(Roles = "member")]
     public async Task<IActionResult> Reserve(int id) =>
-        (await loanService.ReserveAsync(User.GetUserId(), id)).ToActionResult();
+        (await _loanService.ReserveAsync(User.GetUserId(), id)).ToActionResult();
 }
