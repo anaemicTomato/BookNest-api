@@ -1,12 +1,9 @@
-﻿using BookNest.Data;
-using BookNest.Models;
+﻿using BookNest.DTOs;
+using BookNest.Extensions;
+using BookNest.Repositories.Interfaces;
 using BookNest.Services;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.Data;
+using Mapster;
 using Microsoft.AspNetCore.Mvc;
-using BookNest.DTOs;
-using Dapper;
 
 namespace BookNest.Controllers
 {
@@ -14,77 +11,43 @@ namespace BookNest.Controllers
     [ApiController]
     public class AuthController : ControllerBase
     {
-        private readonly PasswordHasher<User> _hasher = new();
-        private readonly DatabaseConnection _context;
+        private readonly IUserRepository _userRepository;
         private readonly TokenService _tokenService;
 
-        public AuthController(DatabaseConnection context, TokenService tokenService)
+        public AuthController(
+            IUserRepository userRepository,
+            TokenService tokenService)
         {
-            _context = context;
+            _userRepository = userRepository;
             _tokenService = tokenService;
         }
 
         [HttpPost("login")]
         public async Task<IActionResult> Login(LoginRequestDTO dto)
         {
-            using var db = _context.CreateConnection();
-            var user = await db.QuerySingleOrDefaultAsync<User>(
-                @"SELECT UserId, FullName, Email, Username, PasswordHash, [Role], IsActive
-              FROM Users WHERE Username = @Username AND IsActive = 1",
-                new { dto.Username });
+            // dto.Username holds what was typed: a username (admin) or an ID number (member, staff)
+            var user = await _userRepository.GetActiveByUsernameAsync(dto.Username.Trim());
 
             if (user == null)
-                return Unauthorized(new { message = "Invalid username or password." });
+                return Unauthorized(new { message = "Invalid username, ID number or password." });
 
+            // The password is stored as typed for now (same as the test accounts and StaffAccountService).
+            // When this moves to PasswordHasher, change ToStoredPassword in MemberAccountService and StaffAccountService too.
             if (dto.Password != user.PasswordHash)
-                return Unauthorized(new { message = "Invalid username or password." });
+                return Unauthorized(new { message = "Invalid username, ID number or password." });
+
+            // Old accounts that registered themselves before self-registration was removed may still be pending or rejected.
+            if (user.ApprovalStatus == "pending")
+                return StatusCode(403, new { message = "Your account is still waiting for approval by library staff. Please try again later." });
+
+            if (user.ApprovalStatus == "rejected")
+                return StatusCode(403, new { message = "Your registration was not approved. Please ask the library desk for help." });
 
             // Generate the JWT
-            var token = _tokenService.GenerateToken(user);
+            var response = user.Adapt<AuthResponseDTO>();   // Username, FullName, Role match by name
+            response.Token = _tokenService.GenerateToken(user);
 
-            return Ok(new AuthResponseDTO
-            {
-                Token = token,
-                Username = user.Username,
-                FullName = user.FullName,
-                Role = user.Role
-            });
+            return Ok(response);
         }
-
-        //[HttpPost("register")]
-        //public async Task<IActionResult> Register(RegisterRequest req)
-        //{
-        //    if (string.IsNullOrWhiteSpace(req.FullName) || string.IsNullOrWhiteSpace(req.Email) ||
-        //        string.IsNullOrWhiteSpace(req.Username) || req.Password is null || req.Password.Length < 8)
-        //        return BadRequest(new { message = "Fill in every field. The password needs at least 8 characters." });
-
-        //    using var db = factory.Create();
-        //    var taken = await db.ExecuteScalarAsync<int>(
-        //        "SELECT COUNT(1) FROM Users WHERE Username = @Username OR Email = @Email",
-        //        new { req.Username, req.Email });
-        //    if (taken > 0)
-        //        return Conflict(new { message = "That username or email is already in use." });
-
-        //    var hash = _hasher.HashPassword(new AppUser(), req.Password);
-        //    await db.ExecuteAsync(
-        //        @"INSERT INTO Users (FullName, Email, Username, PasswordHash, [Role])
-        //      VALUES (@FullName, @Email, @Username, @PasswordHash, 'member')",
-        //        new { req.FullName, req.Email, req.Username, PasswordHash = hash });
-
-        //    return Ok();
-        //}
-
-        //private bool PasswordMatches(User user, string password)
-        //{
-        //    try
-        //    {
-        //        return _hasher.VerifyHashedPassword(user, user.PasswordHash, password)
-        //               != PasswordVerificationResult.Failed;
-        //    }
-        //    catch (FormatException)
-        //    {
-        //        return false;   // the sample users in the SQL script have a placeholder hash
-        //    }
-        //}
     }
 }
