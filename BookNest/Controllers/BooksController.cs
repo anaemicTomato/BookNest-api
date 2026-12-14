@@ -16,15 +16,18 @@ public class BooksController : ControllerBase
     private readonly IBookRepository _bookRepository;
     private readonly ICategoryRepository _categoryRepository;
     private readonly LoanService _loanService;
+    private readonly LoanRequestService _requests;
 
     public BooksController(
         IBookRepository bookRepository,
         ICategoryRepository categoryRepository,
-        LoanService loanService)
+        LoanService loanService,
+        LoanRequestService requests)
     {
         _bookRepository = bookRepository;
         _categoryRepository = categoryRepository;
         _loanService = loanService;
+        _requests = requests;
     }
 
     [HttpGet("/api/categories")]   // the leading slash makes this route absolute
@@ -58,10 +61,11 @@ public class BooksController : ControllerBase
         return Ok(book.Adapt<BookDetailDTO>());
     }
 
-    [HttpPost("{id:int}/borrow")]
+    // A member does not borrow directly any more: this sends a request that staff approve
+    [HttpPost("{id:int}/borrow-request")]
     [Authorize(Roles = "member")]
-    public async Task<IActionResult> Borrow(int id) =>
-        (await _loanService.BorrowAsync(User.GetUserId(), id)).ToActionResult();
+    public async Task<IActionResult> RequestBorrow(int id) =>
+        (await _requests.RequestBorrowAsync(User.GetUserId(), id)).ToActionResult();
 
     [HttpPost("{id:int}/reserve")]
     [Authorize(Roles = "member")]

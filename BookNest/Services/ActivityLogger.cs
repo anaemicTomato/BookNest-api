@@ -18,7 +18,7 @@ public class ActivityLogger(DatabaseConnection _context, ILogger<ActivityLogger>
             using var db = _context.CreateConnection();
             await db.ExecuteAsync(
                 @"INSERT INTO ActivityLog (UserId, ActorName, Description)
-                  SELECT UserId, FullName, @description FROM Users WHERE UserId = @userId",
+                  SELECT UserId, FullName, @description FROM [User] WHERE UserId = @userId",
                 new { userId, description });
         }
         catch (Exception ex)

@@ -39,7 +39,8 @@ MapsterConfig.Register();
 // Services
 builder.Services.AddScoped<LoanService>();
 builder.Services.AddScoped<StaffAccountService>();
-builder.Services.AddScoped<RegistrationService>();
+builder.Services.AddScoped<SettingsService>();
+builder.Services.AddScoped<LoanRequestService>();
 builder.Services.AddScoped<MemberAccountService>();
 builder.Services.AddScoped<ActivityLogger>();
 

@@ -13,33 +13,30 @@ namespace BookNest.Controllers
     {
         private readonly IUserRepository _userRepository;
         private readonly TokenService _tokenService;
-        private readonly RegistrationService _registration;
 
         public AuthController(
             IUserRepository userRepository,
-            TokenService tokenService,
-            RegistrationService registration)
+            TokenService tokenService)
         {
             _userRepository = userRepository;
             _tokenService = tokenService;
-            _registration = registration;
         }
 
         [HttpPost("login")]
         public async Task<IActionResult> Login(LoginRequestDTO dto)
         {
-            var user = await _userRepository.GetActiveByUsernameAsync(dto.Username);
+            // dto.Username holds what was typed: a username (admin) or an ID number (member, staff)
+            var user = await _userRepository.GetActiveByUsernameAsync(dto.Username.Trim());
 
             if (user == null)
-                return Unauthorized(new { message = "Invalid username or password." });
+                return Unauthorized(new { message = "Invalid username, ID number or password." });
 
             // The password is stored as typed for now (same as the test accounts and StaffAccountService).
-            // When this moves to PasswordHasher, change ToStoredPassword in RegistrationService too.
+            // When this moves to PasswordHasher, change ToStoredPassword in MemberAccountService and StaffAccountService too.
             if (dto.Password != user.PasswordHash)
-                return Unauthorized(new { message = "Invalid username or password." });
+                return Unauthorized(new { message = "Invalid username, ID number or password." });
 
-            // The password is right, so it is safe to tell this person where their registration stands.
-            // (Checking after the password means a stranger cannot find out which usernames are pending.)
+            // Old accounts that registered themselves before self-registration was removed may still be pending or rejected.
             if (user.ApprovalStatus == "pending")
                 return StatusCode(403, new { message = "Your account is still waiting for approval by library staff. Please try again later." });
 
@@ -52,10 +49,5 @@ namespace BookNest.Controllers
 
             return Ok(response);
         }
-
-        // A new member signs up. The account starts as "pending" until staff approve it.
-        [HttpPost("register")]
-        public async Task<IActionResult> Register(RegisterRequestDTO dto) =>
-            (await _registration.RegisterAsync(dto)).ToActionResult();
     }
 }

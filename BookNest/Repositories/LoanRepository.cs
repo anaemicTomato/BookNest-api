@@ -18,7 +18,10 @@ namespace BookNest.Repositories
         {
             var sql = @"
                 SELECT l.LoanId, l.UserId, l.BookId, b.Title, b.Author, l.BorrowedAt, l.DueDate,
-                       DATEDIFF(DAY, CAST(SYSDATETIME() AS DATE), l.DueDate) AS DaysLeft
+                       DATEDIFF(DAY, CAST(SYSDATETIME() AS DATE), l.DueDate) AS DaysLeft,
+                       CAST(CASE WHEN EXISTS (SELECT 1 FROM LoanRequest q
+                                              WHERE q.LoanId = l.LoanId AND q.[Type] = 'return' AND q.[Status] = 'pending')
+                                 THEN 1 ELSE 0 END AS BIT) AS ReturnRequested
                 FROM Loan l
                 JOIN Book b ON b.BookId = l.BookId
                 WHERE l.UserId = @UserId AND l.ReturnedAt IS NULL

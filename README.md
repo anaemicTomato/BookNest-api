@@ -17,6 +17,7 @@ The React front end lives in the **booknest-web** repository.
    - `001-schema.sql` creates the `BookNestDb` database, the 6 tables and starter books
    - `002-test-accounts.sql` creates the test accounts
    - `003-demo-data.sql` (optional) adds sample loans, a fine and a reservation
+   - `006-major-update.sql` adds `[User].IdNumber`, the `LoanRequest` table and the `LibrarySetting` table (run it after 005; it uses the singular table names)
 3. Check `ConnectionStrings:DefaultConnection` in `BookNest/appsettings.json`. It uses `Server=localhost`.
    If your SQL Server has a different name, do not edit that file. Right-click the project, choose
    **Manage User Secrets**, and add your own value:

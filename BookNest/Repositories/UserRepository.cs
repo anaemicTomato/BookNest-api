@@ -18,12 +18,13 @@ namespace BookNest.Repositories
         public async Task<IEnumerable<User>> GetStaffAsync(string? search)
         {
             var sql = @"
-                SELECT UserId, FullName, Email, Username, [Role], IsActive, ApprovalStatus
+                SELECT UserId, FullName, FirstName, MiddleName, LastName, Email, Username, IdNumber, [Role], IsActive, ApprovalStatus
                 FROM [User]
                 WHERE [Role] IN ('staff', 'admin')
                   AND (@Search IS NULL OR FullName LIKE N'%' + @Search + N'%'
                                        OR Email    LIKE N'%' + @Search + N'%'
-                                       OR Username LIKE N'%' + @Search + N'%')
+                                       OR Username LIKE N'%' + @Search + N'%'
+                                       OR IdNumber LIKE N'%' + @Search + N'%')
                 ORDER BY FullName";
 
             using var connection = _db.CreateConnection();
@@ -33,7 +34,7 @@ namespace BookNest.Repositories
         public async Task<IEnumerable<MemberOverview>> SearchMembersAsync(string? search)
         {
             var sql = @"
-                SELECT u.UserId, u.FullName, u.Email, u.Username, u.[Role], u.IsActive, u.ApprovalStatus,
+                SELECT u.UserId, u.FullName, u.FirstName, u.MiddleName, u.LastName, u.Email, u.Username, u.IdNumber, u.[Role], u.IsActive, u.ApprovalStatus,
                        (SELECT COUNT(*) FROM Loan l
                         WHERE l.UserId = u.UserId AND l.ReturnedAt IS NULL) AS BooksOut,
                        CAST(CASE WHEN EXISTS (SELECT 1 FROM Loan l
@@ -49,23 +50,12 @@ namespace BookNest.Repositories
                   AND (@Search IS NULL
                        OR u.FullName LIKE N'%' + @Search + N'%'
                        OR u.Email    LIKE N'%' + @Search + N'%'
+                       OR u.IdNumber LIKE N'%' + @Search + N'%'
                        OR CAST(u.UserId AS NVARCHAR(20)) = @Search)
                 ORDER BY u.FullName";
 
             using var connection = _db.CreateConnection();
             return await connection.QueryAsync<MemberOverview>(sql, new { Search = search });
-        }
-
-        public async Task<IEnumerable<User>> GetPendingMembersAsync()
-        {
-            var sql = @"
-                SELECT UserId, FullName, Email, Username, [Role], IsActive, ApprovalStatus
-                FROM [User]
-                WHERE [Role] = 'member' AND ApprovalStatus = 'pending'
-                ORDER BY UserId";
-
-            using var connection = _db.CreateConnection();
-            return await connection.QueryAsync<User>(sql);
         }
 
         public async Task<bool> SetMemberActiveAsync(int id, bool isActive)
@@ -79,7 +69,7 @@ namespace BookNest.Repositories
         public async Task<User?> GetMemberByIdAsync(int id)
         {
             var sql = @"
-                SELECT UserId, FullName, Email, Username, [Role], IsActive, ApprovalStatus
+                SELECT UserId, FullName, FirstName, MiddleName, LastName, Email, Username, IdNumber, [Role], IsActive, ApprovalStatus
                 FROM [User]
                 WHERE UserId = @Id AND [Role] = 'member'";
 
@@ -90,12 +80,14 @@ namespace BookNest.Repositories
         public async Task<User?> GetActiveByUsernameAsync(string username)
         {
             var sql = @"
-                SELECT UserId, FullName, Email, Username, PasswordHash, [Role], IsActive, ApprovalStatus
+                SELECT UserId, FullName, FirstName, MiddleName, LastName, Email, Username, IdNumber, PasswordHash, [Role], IsActive, ApprovalStatus
                 FROM [User]
-                WHERE Username = @Username AND IsActive = 1";
+                WHERE (Username = @Username OR IdNumber = @Username) AND IsActive = 1
+                ORDER BY CASE WHEN Username = @Username THEN 0 ELSE 1 END";
 
+            // Login accepts a username (admin) or an ID number (members and staff)
             using var connection = _db.CreateConnection();
-            return await connection.QuerySingleOrDefaultAsync<User>(sql, new { Username = username });
+            return await connection.QueryFirstOrDefaultAsync<User>(sql, new { Username = username });
         }
 
         public async Task<bool> UsernameOrEmailExistsAsync(string username, string email)
@@ -109,7 +101,7 @@ namespace BookNest.Repositories
         public async Task<int?> CreateAsync(User user)
         {
             var sql = @"
-                INSERT INTO [User] (FullName, Email, Username, PasswordHash, [Role], ApprovalStatus)
+                INSERT INTO [User] (FullName, FirstName, MiddleName, LastName, Email, Username, PasswordHash, [Role], ApprovalStatus)
                 OUTPUT INSERTED.UserId
                 VALUES (@FullName, @Email, @Username, @PasswordHash, @Role, @ApprovalStatus)";
 
@@ -122,19 +114,6 @@ namespace BookNest.Repositories
             {
                 return null;
             }
-        }
-
-        public async Task<string?> DecidePendingMemberAsync(int id, string approvalStatus)
-        {
-            // Only a member who is still pending can be decided. Anyone else changes 0 rows.
-            var sql = @"
-                UPDATE [User] SET ApprovalStatus = @ApprovalStatus
-                OUTPUT INSERTED.FullName
-                WHERE UserId = @Id AND [Role] = 'member' AND ApprovalStatus = 'pending'";
-
-            using var connection = _db.CreateConnection();
-            return await connection.QuerySingleOrDefaultAsync<string?>(
-                sql, new { Id = id, ApprovalStatus = approvalStatus });
         }
 
         public async Task<string?> GetFullNameAsync(int id)
