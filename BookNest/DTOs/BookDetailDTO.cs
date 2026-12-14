@@ -12,5 +12,6 @@
         public bool HasLoan { get; set; }
         public bool HasReservation { get; set; }
         public bool CanBorrow { get; set; }
+        public bool HasPendingBorrow { get; set; }
     }
 }

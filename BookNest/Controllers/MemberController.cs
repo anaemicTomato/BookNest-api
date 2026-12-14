@@ -1,33 +1,42 @@
-﻿using BookNest.Data;
-using BookNest.DTOs;
+﻿using BookNest.DTOs;
 using BookNest.Extensions;
+using BookNest.Repositories.Interfaces;
 using BookNest.Services;
 using BookNest.Settings;
-using Dapper;
+using Mapster;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Connections;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
-using System.Globalization;
-using System.Security.Claims;
 
 namespace BookNest.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    public class MemberController(
-    DatabaseConnection _context,
-    LoanService loanService,
-    IOptions<LoanSettings> loanOptions) : ControllerBase
+    [Authorize(Roles = "member")]
+    public class MemberController : ControllerBase
     {
-        private const string CurrentLoansSql =
-            @"SELECT l.LoanId, b.BookId AS Id, b.Title, b.Author, l.BorrowedAt, l.DueDate,
-                 DATEDIFF(DAY, CAST(SYSDATETIME() AS DATE), l.DueDate) AS DaysLeft
-          FROM Loans l
-          JOIN Books b ON b.BookId = l.BookId
-          WHERE l.UserId = @userId AND l.ReturnedAt IS NULL
-          ORDER BY l.DueDate";
+        private readonly ILoanRepository _loanRepository;
+        private readonly IFineRepository _fineRepository;
+        private readonly IReservationRepository _reservationRepository;
+        private readonly IBookRepository _bookRepository;
+        private readonly LoanRequestService _requests;
+        private readonly SettingsService _settings;
+
+        public MemberController(
+            ILoanRepository loanRepository,
+            IFineRepository fineRepository,
+            IReservationRepository reservationRepository,
+            IBookRepository bookRepository,
+            LoanRequestService requests,
+            SettingsService settings)
+        {
+            _loanRepository = loanRepository;
+            _fineRepository = fineRepository;
+            _reservationRepository = reservationRepository;
+            _bookRepository = bookRepository;
+            _requests = requests;
+            _settings = settings;
+        }
 
         private static object ToJson(BorrowedRowDTO b) => new
         {
@@ -38,51 +47,45 @@ namespace BookNest.Controllers
             borrowedAt = b.BorrowedAt.ToDisplay(),
             dueDate = b.DueDate.ToDisplay(),
             b.DaysLeft,
+            b.ReturnRequested,
         };
 
         [HttpGet("dashboard")]
         public async Task<IActionResult> Dashboard()
         {
             var userId = User.GetUserId();
-            using var db = _context.CreateConnection();
 
-            var borrowed = await db.QueryAsync<BorrowedRowDTO>(CurrentLoansSql, new { userId });
+            var loans = await _loanRepository.GetCurrentByUserAsync(userId);
+            var unpaidFines = await _fineRepository.GetUnpaidTotalAsync(userId);
+            var arrivals = await _bookRepository.GetNewArrivalsAsync(6);
 
-            var unpaidFines = await db.ExecuteScalarAsync<decimal>(
-                @"SELECT COALESCE(SUM(f.Amount), 0)
-              FROM Fines f JOIN Loans l ON l.LoanId = f.LoanId
-              WHERE l.UserId = @userId AND f.IsPaid = 0",
-                new { userId });
-
-            var newArrivals = await db.QueryAsync<ArrivalRowDTO>(
-                @"SELECT TOP (6) BookId AS Id, Title, Author
-              FROM Books WHERE IsArchived = 0 ORDER BY BookId DESC");
-
-            return Ok(new { unpaidFines, borrowed = borrowed.Select(ToJson), newArrivals });
+            return Ok(new
+            {
+                unpaidFines,
+                borrowed = loans.Adapt<List<BorrowedRowDTO>>().Select(ToJson),
+                newArrivals = arrivals.Adapt<List<ArrivalRowDTO>>(),
+            });
         }
 
         [HttpGet("loans")]
         public async Task<IActionResult> CurrentLoans()
         {
-            using var db = _context.CreateConnection();
-            var rows = await db.QueryAsync<BorrowedRowDTO>(CurrentLoansSql, new { userId = User.GetUserId() });
-            return Ok(rows.Select(ToJson));
+            var loans = await _loanRepository.GetCurrentByUserAsync(User.GetUserId());
+
+            return Ok(loans.Adapt<List<BorrowedRowDTO>>().Select(ToJson));
         }
+
+        // Borrow requests that staff have not approved yet
+        [HttpGet("borrow-requests")]
+        public async Task<IActionResult> BorrowRequests() =>
+            Ok(await _requests.GetMyBorrowRequestsAsync(User.GetUserId()));
 
         [HttpGet("history")]
         public async Task<IActionResult> History()
         {
-            using var db = _context.CreateConnection();
-            var rows = await db.QueryAsync<HistoryRowDTO>(
-                @"SELECT l.LoanId, b.BookId AS Id, b.Title, b.Author, l.BorrowedAt, l.ReturnedAt,
-                     CAST(CASE WHEN l.ReturnedAt > l.DueDate THEN 1 ELSE 0 END AS BIT) AS WasLate
-              FROM Loans l
-              JOIN Books b ON b.BookId = l.BookId
-              WHERE l.UserId = @userId AND l.ReturnedAt IS NOT NULL
-              ORDER BY l.ReturnedAt DESC, l.LoanId DESC",
-                new { userId = User.GetUserId() });
+            var loans = await _loanRepository.GetHistoryByUserAsync(User.GetUserId());
 
-            return Ok(rows.Select(h => new
+            return Ok(loans.Adapt<List<HistoryRowDTO>>().Select(h => new
             {
                 h.LoanId,
                 h.Id,
@@ -98,42 +101,25 @@ namespace BookNest.Controllers
         public async Task<IActionResult> LoanStatus()
         {
             var userId = User.GetUserId();
-            using var db = _context.CreateConnection();
 
-            var deadlines = await db.QueryAsync<BorrowedRowDTO>(CurrentLoansSql, new { userId });
-
-            var holds = await db.QueryAsync<HoldRowDTO>(
-                @"SELECT r.ReservationId AS Id, b.Title, r.[Status],
-                     (SELECT COUNT(*) FROM Reservations r2
-                      WHERE r2.BookId = r.BookId AND r2.[Status] = 'waiting'
-                        AND r2.ReservedAt <= r.ReservedAt) AS PlaceInLine
-              FROM Reservations r
-              JOIN Books b ON b.BookId = r.BookId
-              WHERE r.UserId = @userId AND r.[Status] IN ('waiting', 'ready')
-              ORDER BY r.ReservedAt",
-                new { userId });
-
-            var fines = (await db.QueryAsync<FineRowDTO>(
-                @"SELECT f.FineId, b.Title, f.Amount, DATEDIFF(DAY, l.DueDate, l.ReturnedAt) AS DaysLate
-              FROM Fines f
-              JOIN Loans l ON l.LoanId = f.LoanId
-              JOIN Books b ON b.BookId = l.BookId
-              WHERE l.UserId = @userId AND f.IsPaid = 0
-              ORDER BY f.FineId",
-                new { userId })).ToList();
+            var deadlines = await _loanRepository.GetCurrentByUserAsync(userId);
+            var holds = await _reservationRepository.GetOpenByUserAsync(userId);
+            var fines = (await _fineRepository.GetUnpaidByUserAsync(userId))
+                .Adapt<List<FineRowDTO>>();
 
             return Ok(new
             {
-                deadlines = deadlines.Select(ToJson),
-                holds,
+                deadlines = deadlines.Adapt<List<BorrowedRowDTO>>().Select(ToJson),
+                holds = holds.Adapt<List<HoldRowDTO>>(),
                 fines,
                 totalUnpaid = fines.Sum(f => f.Amount),
-                finePerDay = loanOptions.Value.FineRatePerDay,
+                finePerDay = (await _settings.GetAsync()).FineRatePerDay,
             });
         }
 
-        [HttpPost("loans/{loanId:int}/return")]
-        public async Task<IActionResult> Return(int loanId) =>
-            (await loanService.ReturnAsync(loanId, User.GetUserId())).ToActionResult();
+        // A member does not return directly any more: this sends a request that staff approve
+        [HttpPost("loans/{loanId:int}/return-request")]
+        public async Task<IActionResult> RequestReturn(int loanId) =>
+            (await _requests.RequestReturnAsync(User.GetUserId(), loanId)).ToActionResult();
     }
 }
