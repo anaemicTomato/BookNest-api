@@ -24,10 +24,10 @@ namespace BookNest.Controllers
         private readonly ILoanRepository _loanRepository;
         private readonly IFineRepository _fineRepository;
         private readonly LoanService _loanService;
-        private readonly RegistrationService _registrations;
+        private readonly LoanRequestService _requests;
         private readonly MemberAccountService _memberAccounts;
         private readonly ActivityLogger _activity;
-        private readonly LoanSettings _loanSettings;
+        private readonly SettingsService _settings;
 
         public StaffController(
             IStaffRepository staffRepository,
@@ -37,10 +37,10 @@ namespace BookNest.Controllers
             ILoanRepository loanRepository,
             IFineRepository fineRepository,
             LoanService loanService,
-            RegistrationService registrations,
+            LoanRequestService requests,
             MemberAccountService memberAccounts,
             ActivityLogger activity,
-            IOptions<LoanSettings> loanOptions)
+            SettingsService settings)
         {
             _staffRepository = staffRepository;
             _userRepository = userRepository;
@@ -49,10 +49,10 @@ namespace BookNest.Controllers
             _loanRepository = loanRepository;
             _fineRepository = fineRepository;
             _loanService = loanService;
-            _registrations = registrations;
+            _requests = requests;
             _memberAccounts = memberAccounts;
             _activity = activity;
-            _loanSettings = loanOptions.Value;
+            _settings = settings;
         }
 
         private static string? Clean(string? s) =>
@@ -94,28 +94,12 @@ namespace BookNest.Controllers
             return Ok(members.Adapt<List<StaffMemberDTO>>());
         }
 
-        [HttpGet("registrations")]
-        public async Task<IActionResult> PendingRegistrations()
-        {
-            var pending = await _userRepository.GetPendingMembersAsync();
-
-            return Ok(pending.Adapt<List<PendingRegistrationDTO>>());
-        }
-
-        [HttpPost("registrations/{id:int}/approve")]
-        public async Task<IActionResult> ApproveRegistration(int id) =>
-            (await _registrations.DecideAsync(User.GetUserId(), id, true)).ToActionResult();
-
-        [HttpPost("registrations/{id:int}/reject")]
-        public async Task<IActionResult> RejectRegistration(int id) =>
-            (await _registrations.DecideAsync(User.GetUserId(), id, false)).ToActionResult();
-
-        // A staff member or admin adds a member. The account is approved right away.
+        // A staff member or admin registers a member in person. The account is approved right away.
         [HttpPost("members")]
         public async Task<IActionResult> CreateMember(CreateMemberRequestDTO dto) =>
             (await _memberAccounts.CreateAsync(User.GetUserId(), dto)).ToActionResult();
 
-        // Edit a member's name and email, and optionally set a new password.
+        // Edit a member's name, email and ID number, and optionally set a new password.
         [HttpPut("members/{id:int}")]
         public async Task<IActionResult> UpdateMember(int id, UpdateMemberRequestDTO dto) =>
             (await _memberAccounts.UpdateAsync(User.GetUserId(), id, dto)).ToActionResult();
@@ -167,7 +151,7 @@ namespace BookNest.Controllers
         public async Task<IActionResult> OpenLoans(string? search)
         {
             var loans = await _loanRepository.SearchOpenAsync(Clean(search));
-            var rate = _loanSettings.FineRatePerDay;
+            var rate = (await _settings.GetAsync()).FineRatePerDay;
 
             return Ok(loans.Adapt<List<StaffLoanRowDTO>>().Select(r => new
             {
@@ -275,6 +259,90 @@ namespace BookNest.Controllers
             book.Isbn = book.Isbn.Trim();
             book.AvailableCopies = book.TotalCopies;
             return book;
+        }
+
+        // ───────────── BORROW / RETURN REQUESTS ─────────────
+        // Members send these from the catalog and My Books. Staff approve them on Issue & Return.
+
+        [HttpGet("requests/counts")]
+        public async Task<IActionResult> RequestCounts() => Ok(await _requests.CountsAsync());
+
+        // type = borrow or return. Pending requests grouped by member.
+        [HttpGet("requests")]
+        public async Task<IActionResult> Requests(string type)
+        {
+            if (type != "borrow" && type != "return")
+                return BadRequest(new { message = "Type must be borrow or return." });
+
+            return Ok(await _requests.GetGroupedAsync(type));
+        }
+
+        [HttpPost("requests/approve")]
+        public async Task<IActionResult> ApproveRequests(ApproveRequestsDTO dto) =>
+            (await _requests.ApproveAsync(User.GetUserId(), dto.RequestIds)).ToActionResult();
+
+        // ───────────── LIBRARY SETTINGS (Issue & Return -> Settings) ─────────────
+
+        [HttpGet("settings")]
+        public async Task<IActionResult> GetSettings()
+        {
+            var s = await _settings.GetAsync();
+            return Ok(new { s.LoanDays, s.FineRatePerDay, s.MaxActiveLoans });
+        }
+
+        [HttpPut("settings")]
+        public async Task<IActionResult> SaveSettings(UpdateSettingsRequestDTO dto) =>
+            (await _settings.UpdateAsync(User.GetUserId(), dto)).ToActionResult();
+
+        // ───────────── CATEGORIES (Book Management -> Edit categories) ─────────────
+
+        [HttpPost("categories")]
+        public async Task<IActionResult> AddCategory(CategoryRequestDTO dto)
+        {
+            var name = Clean(dto.Name);
+            if (name is null || name.Length > 100)
+                return BadRequest(new { message = "Enter a category name (up to 100 characters)." });
+
+            var id = await _categoryRepository.CreateAsync(name);
+            if (id is null) return Conflict(new { message = "A category with that name already exists." });
+
+            await _activity.LogAsync(User.GetUserId(), $"Added category \"{name}\"");
+            return StatusCode(201, new { id, name, bookCount = 0, message = "Category added." });
+        }
+
+        [HttpPut("categories/{id:int}")]
+        public async Task<IActionResult> RenameCategory(int id, CategoryRequestDTO dto)
+        {
+            var name = Clean(dto.Name);
+            if (name is null || name.Length > 100)
+                return BadRequest(new { message = "Enter a category name (up to 100 characters)." });
+
+            switch (await _categoryRepository.RenameAsync(id, name))
+            {
+                case CategorySaveOutcome.NotFound:
+                    return NotFound(new { message = "Category not found." });
+                case CategorySaveOutcome.DuplicateName:
+                    return Conflict(new { message = "A category with that name already exists." });
+            }
+
+            await _activity.LogAsync(User.GetUserId(), $"Renamed a category to \"{name}\"");
+            return Ok(new { id, name, message = "Category saved." });
+        }
+
+        // Only a category without books can be deleted
+        [HttpDelete("categories/{id:int}")]
+        public async Task<IActionResult> DeleteCategory(int id)
+        {
+            switch (await _categoryRepository.DeleteEmptyAsync(id))
+            {
+                case CategoryDeleteOutcome.NotFound:
+                    return NotFound(new { message = "Category not found." });
+                case CategoryDeleteOutcome.HasBooks:
+                    return Conflict(new { message = "This category still has books. Move or delete them first." });
+            }
+
+            await _activity.LogAsync(User.GetUserId(), "Deleted a category");
+            return Ok(new { id, message = "Category deleted." });
         }
 
         // ───────────── REPORTS (screen 15) ─────────────

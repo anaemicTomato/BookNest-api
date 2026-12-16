@@ -9,5 +9,6 @@
         public DateTime BorrowedAt { get; set; }
         public DateTime DueDate { get; set; }
         public int DaysLeft { get; set; }
+        public bool ReturnRequested { get; set; }
     }
 }

@@ -13,7 +13,6 @@ namespace BookNest.Mappings
         {
             // User has UserId, the DTOs have Id
             TypeAdapterConfig<User, StaffAccountRowDTO>.NewConfig().Map(d => d.Id, s => s.UserId);
-            TypeAdapterConfig<User, PendingRegistrationDTO>.NewConfig().Map(d => d.Id, s => s.UserId);
             TypeAdapterConfig<MemberOverview, StaffMemberDTO>.NewConfig().Map(d => d.Id, s => s.UserId);
 
             // Loan has BookId / UserId / MemberName, the DTOs have Id / MemberId / Member

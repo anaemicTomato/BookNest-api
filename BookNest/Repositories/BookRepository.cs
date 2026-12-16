@@ -51,7 +51,11 @@ namespace BookNest.Repositories
                                    OR EXISTS (SELECT 1 FROM Reservation r3
                                               WHERE r3.BookId = b.BookId AND r3.UserId = @UserId
                                                 AND r3.[Status] = 'ready')
-                                 THEN 1 ELSE 0 END AS BIT) AS CanBorrow
+                                 THEN 1 ELSE 0 END AS BIT) AS CanBorrow,
+                       CAST(CASE WHEN EXISTS (SELECT 1 FROM LoanRequest q
+                                              WHERE q.UserId = @UserId AND q.BookId = b.BookId
+                                                AND q.[Type] = 'borrow' AND q.[Status] = 'pending')
+                                 THEN 1 ELSE 0 END AS BIT) AS HasPendingBorrow
                 FROM Book b
                 JOIN Category c ON c.CategoryId = b.CategoryId
                 WHERE b.BookId = @Id AND b.IsArchived = 0";

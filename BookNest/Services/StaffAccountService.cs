@@ -18,34 +18,48 @@ public class StaffAccountService(DatabaseConnection _context)
 
     public async Task<ServiceResult> CreateAsync(CreateStaffRequestDTO dto)
     {
-        var fullName = dto.FullName?.Trim();
+        var first = PersonNames.Clean(dto.FirstName);
+        var middle = PersonNames.Clean(dto.MiddleName);
+        var last = PersonNames.Clean(dto.LastName);
         var email = dto.Email?.Trim();
-        var username = dto.Username?.Trim();
         var role = (dto.Role ?? "staff").Trim().ToLowerInvariant();
+        // Staff are issued ID numbers and log in with them. Admins keep a normal username.
+        var idNumber = role == "staff" ? dto.IdNumber?.Trim() : null;
+        var username = role == "staff" ? idNumber : dto.Username?.Trim();
 
-        if (string.IsNullOrWhiteSpace(fullName) || string.IsNullOrWhiteSpace(email) ||
+        if (first is null || last is null)
+            return ServiceResult.Fail(400, "Enter the first name and the last name.");
+        if (first.Length > PersonNames.MaxPart || last.Length > PersonNames.MaxPart || (middle?.Length ?? 0) > PersonNames.MaxPart)
+            return ServiceResult.Fail(400, "Each name can have up to 50 characters.");
+        if (!PersonNames.AllValid(first, middle, last))
+            return ServiceResult.Fail(400, PersonNames.Rule);
+        var fullName = PersonNames.Full(first, middle, last);
+
+        if (string.IsNullOrWhiteSpace(email) ||
             string.IsNullOrWhiteSpace(username) || dto.Password is null || dto.Password.Length < 8)
             return ServiceResult.Fail(400, "Fill in every field. The password needs at least 8 characters.");
         if (!email.Contains('@'))
             return ServiceResult.Fail(400, "Enter a valid email address.");
         if (!StaffRoles.Contains(role))
             return ServiceResult.Fail(400, "Role must be staff or admin.");
+        if (role == "staff" && !IdNumbers.IsValid(idNumber))
+            return ServiceResult.Fail(400, IdNumbers.Rule);
 
         using var db = _context.CreateConnection();
 
         var taken = await db.ExecuteScalarAsync<int>(
-            "SELECT COUNT(1) FROM Users WHERE Username = @username OR Email = @email",
+            "SELECT COUNT(1) FROM [User] WHERE Username = @username OR IdNumber = @username OR Email = @email",
             new { username, email });
         if (taken > 0)
-            return ServiceResult.Fail(409, "That username or email is already in use.");
+            return ServiceResult.Fail(409, "That username, ID number or email is already in use.");
 
         try
         {
             var id = await db.ExecuteScalarAsync<int>(
-                @"INSERT INTO Users (FullName, Email, Username, PasswordHash, [Role])
+                @"INSERT INTO [User] (FullName, FirstName, MiddleName, LastName, Email, Username, IdNumber, PasswordHash, [Role])
                   OUTPUT INSERTED.UserId
-                  VALUES (@fullName, @email, @username, @passwordHash, @role)",
-                new { fullName, email, username, passwordHash = ToStoredPassword(dto.Password), role });
+                  VALUES (@fullName, @first, @middle, @last, @email, @username, @idNumber, @passwordHash, @role)",
+                new { fullName, first, middle, last, email, username, idNumber, passwordHash = ToStoredPassword(dto.Password), role });
 
             return new ServiceResult(true, 201, null, new
             {
@@ -53,6 +67,7 @@ public class StaffAccountService(DatabaseConnection _context)
                 fullName,
                 email,
                 username,
+                idNumber,
                 role,
                 isActive = true,
                 message = $"Account created for {fullName}.",
@@ -61,29 +76,45 @@ public class StaffAccountService(DatabaseConnection _context)
         catch (SqlException ex) when (ex.Number is 2627 or 2601)
         {
             // two requests slipped past the check above at the same moment
-            return ServiceResult.Fail(409, "That username or email is already in use.");
+            return ServiceResult.Fail(409, "That username, ID number or email is already in use.");
         }
     }
 
     public async Task<ServiceResult> UpdateAsync(int actingAdminId, int id, UpdateStaffRequestDTO dto)
     {
-        var fullName = dto.FullName?.Trim();
+        // Name parts come from the edit form. Activate / deactivate sends only FullName, and the parts stay as they are.
+        var setParts = !string.IsNullOrWhiteSpace(dto.FirstName) || !string.IsNullOrWhiteSpace(dto.LastName);
+        var first = PersonNames.Clean(dto.FirstName);
+        var middle = PersonNames.Clean(dto.MiddleName);
+        var last = PersonNames.Clean(dto.LastName);
+        var fullName = setParts && first is not null && last is not null
+            ? PersonNames.Full(first, middle, last)
+            : dto.FullName?.Trim();
         var email = dto.Email?.Trim();
         var role = dto.Role?.Trim().ToLowerInvariant();
+        var idNumber = string.IsNullOrWhiteSpace(dto.IdNumber) ? null : dto.IdNumber.Trim();   // null = keep the current one
 
+        if (setParts && (first is null || last is null))
+            return ServiceResult.Fail(400, "Enter the first name and the last name.");
+        if (setParts && (first!.Length > PersonNames.MaxPart || last!.Length > PersonNames.MaxPart || (middle?.Length ?? 0) > PersonNames.MaxPart))
+            return ServiceResult.Fail(400, "Each name can have up to 50 characters.");
+        if (setParts && !PersonNames.AllValid(first, middle, last))
+            return ServiceResult.Fail(400, PersonNames.Rule);
         if (string.IsNullOrWhiteSpace(fullName) || string.IsNullOrWhiteSpace(email) || role is null)
             return ServiceResult.Fail(400, "Fill in the name, email and role.");
         if (!email.Contains('@'))
             return ServiceResult.Fail(400, "Enter a valid email address.");
         if (!StaffRoles.Contains(role))
             return ServiceResult.Fail(400, "Role must be staff or admin.");
+        if (idNumber is not null && !IdNumbers.IsValid(idNumber))
+            return ServiceResult.Fail(400, IdNumbers.Rule);
 
         using var db = _context.CreateConnection();
 
         // Only staff and admin rows can be managed here. Members are not found on purpose.
         var target = await db.QuerySingleOrDefaultAsync<StaffAccountRowDTO>(
-            @"SELECT UserId AS Id, FullName, Email, Username, [Role], IsActive
-              FROM Users WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
+            @"SELECT UserId AS Id, FullName, Email, Username, IdNumber, [Role], IsActive
+              FROM [User] WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
             new { id });
         if (target is null) return ServiceResult.Fail(404, "Staff account not found.");
 
@@ -93,22 +124,39 @@ public class StaffAccountService(DatabaseConnection _context)
             return ServiceResult.Fail(409, "You cannot change your own role or deactivate your own account.");
 
         var emailTaken = await db.ExecuteScalarAsync<int>(
-            "SELECT COUNT(1) FROM Users WHERE Email = @email AND UserId <> @id",
+            "SELECT COUNT(1) FROM [User] WHERE Email = @email AND UserId <> @id",
             new { email, id });
         if (emailTaken > 0)
             return ServiceResult.Fail(409, "That email is already in use.");
 
+        // The ID number of a staff account can be edited. Username follows it (the ID number is the login name).
+        // Admin accounts keep their username.
+        var newId = role == "staff" ? idNumber : null;
+        if (newId is not null)
+        {
+            var idTaken = await db.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM [User] WHERE (IdNumber = @newId OR Username = @newId) AND UserId <> @id",
+                new { newId, id });
+            if (idTaken > 0)
+                return ServiceResult.Fail(409, "That ID number is already used by another account.");
+        }
+
         try
         {
             await db.ExecuteAsync(
-                @"UPDATE Users
-                  SET FullName = @fullName, Email = @email, [Role] = @role, IsActive = @isActive
+                @"UPDATE [User]
+                  SET FullName = @fullName, Email = @email, [Role] = @role, IsActive = @isActive,
+                      FirstName  = CASE WHEN @setParts = 1 THEN @first  ELSE FirstName  END,
+                      MiddleName = CASE WHEN @setParts = 1 THEN @middle ELSE MiddleName END,
+                      LastName   = CASE WHEN @setParts = 1 THEN @last   ELSE LastName   END,
+                      IdNumber = COALESCE(@newId, IdNumber),
+                      Username = COALESCE(@newId, Username)
                   WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
-                new { fullName, email, role, isActive = dto.IsActive, id });
+                new { fullName, email, role, isActive = dto.IsActive, id, newId, setParts, first, middle, last });
         }
         catch (SqlException ex) when (ex.Number is 2627 or 2601)
         {
-            return ServiceResult.Fail(409, "That email is already in use.");
+            return ServiceResult.Fail(409, "That email or ID number is already in use.");
         }
 
         return ServiceResult.Ok(new
@@ -116,7 +164,8 @@ public class StaffAccountService(DatabaseConnection _context)
             id,
             fullName,
             email,
-            username = target.Username,
+            username = newId ?? target.Username,
+            idNumber = newId ?? target.IdNumber,
             role,
             isActive = dto.IsActive,
             message = "Account updated.",
@@ -128,8 +177,8 @@ public class StaffAccountService(DatabaseConnection _context)
     {
         using var db = _context.CreateConnection();
         var target = await db.QuerySingleOrDefaultAsync<StaffAccountRowDTO>(
-            @"SELECT UserId AS Id, FullName, Email, Username, [Role], IsActive
-              FROM Users WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
+            @"SELECT UserId AS Id, FullName, Email, Username, IdNumber, [Role], IsActive
+              FROM [User] WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
             new { id });
         if (target is null) return ServiceResult.Fail(404, "Staff account not found.");
 
@@ -159,7 +208,7 @@ public class StaffAccountService(DatabaseConnection _context)
 
         using var db = _context.CreateConnection();
         var changed = await db.ExecuteAsync(
-            "UPDATE Users SET PasswordHash = @hash WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
+            "UPDATE [User] SET PasswordHash = @hash WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
             new { hash = ToStoredPassword(newPassword), id });
         if (changed == 0) return ServiceResult.Fail(404, "Staff account not found.");
 
@@ -172,8 +221,8 @@ public class StaffAccountService(DatabaseConnection _context)
     {
         using var db = _context.CreateConnection();
         var target = await db.QuerySingleOrDefaultAsync<StaffAccountRowDTO>(
-            @"SELECT UserId AS Id, FullName, Email, Username, [Role], IsActive
-              FROM Users WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
+            @"SELECT UserId AS Id, FullName, Email, Username, IdNumber, [Role], IsActive
+              FROM [User] WHERE UserId = @id AND [Role] IN ('staff', 'admin')",
             new { id });
         if (target is null) return ServiceResult.Fail(404, "Staff account not found.");
 
@@ -187,7 +236,7 @@ public class StaffAccountService(DatabaseConnection _context)
         try
         {
             await db.ExecuteAsync(
-                "DELETE FROM Users WHERE UserId = @id AND [Role] = 'staff' AND IsActive = 0", new { id });
+                "DELETE FROM [User] WHERE UserId = @id AND [Role] = 'staff' AND IsActive = 0", new { id });
         }
         catch (SqlException ex) when (ex.Number == 547)
         {

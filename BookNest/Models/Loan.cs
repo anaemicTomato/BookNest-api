@@ -14,5 +14,9 @@
         public string Title { get; set; } = string.Empty;
         public string Author { get; set; } = string.Empty;
         public string MemberName { get; set; } = string.Empty;
+        public int DaysLeft { get; set; }            // days until due (negative when late), open loans
+        public int DaysLate { get; set; }            // days past the due date, filled by the open-loan and overdue queries
+        public bool WasLate { get; set; }            // returned after the due date, history query
+        public bool ReturnRequested { get; set; }   // a return request is waiting for staff
     }
 }

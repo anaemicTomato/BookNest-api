@@ -19,23 +19,23 @@ namespace BookNest.Controllers
         private readonly IFineRepository _fineRepository;
         private readonly IReservationRepository _reservationRepository;
         private readonly IBookRepository _bookRepository;
-        private readonly LoanService _loanService;
-        private readonly LoanSettings _loanSettings;
+        private readonly LoanRequestService _requests;
+        private readonly SettingsService _settings;
 
         public MemberController(
             ILoanRepository loanRepository,
             IFineRepository fineRepository,
             IReservationRepository reservationRepository,
             IBookRepository bookRepository,
-            LoanService loanService,
-            IOptions<LoanSettings> loanOptions)
+            LoanRequestService requests,
+            SettingsService settings)
         {
             _loanRepository = loanRepository;
             _fineRepository = fineRepository;
             _reservationRepository = reservationRepository;
             _bookRepository = bookRepository;
-            _loanService = loanService;
-            _loanSettings = loanOptions.Value;
+            _requests = requests;
+            _settings = settings;
         }
 
         private static object ToJson(BorrowedRowDTO b) => new
@@ -47,6 +47,7 @@ namespace BookNest.Controllers
             borrowedAt = b.BorrowedAt.ToDisplay(),
             dueDate = b.DueDate.ToDisplay(),
             b.DaysLeft,
+            b.ReturnRequested,
         };
 
         [HttpGet("dashboard")]
@@ -73,6 +74,11 @@ namespace BookNest.Controllers
 
             return Ok(loans.Adapt<List<BorrowedRowDTO>>().Select(ToJson));
         }
+
+        // Borrow requests that staff have not approved yet
+        [HttpGet("borrow-requests")]
+        public async Task<IActionResult> BorrowRequests() =>
+            Ok(await _requests.GetMyBorrowRequestsAsync(User.GetUserId()));
 
         [HttpGet("history")]
         public async Task<IActionResult> History()
@@ -107,12 +113,13 @@ namespace BookNest.Controllers
                 holds = holds.Adapt<List<HoldRowDTO>>(),
                 fines,
                 totalUnpaid = fines.Sum(f => f.Amount),
-                finePerDay = _loanSettings.FineRatePerDay,
+                finePerDay = (await _settings.GetAsync()).FineRatePerDay,
             });
         }
 
-        [HttpPost("loans/{loanId:int}/return")]
-        public async Task<IActionResult> Return(int loanId) =>
-            (await _loanService.ReturnAsync(loanId, User.GetUserId())).ToActionResult();
+        // A member does not return directly any more: this sends a request that staff approve
+        [HttpPost("loans/{loanId:int}/return-request")]
+        public async Task<IActionResult> RequestReturn(int loanId) =>
+            (await _requests.RequestReturnAsync(User.GetUserId(), loanId)).ToActionResult();
     }
 }

@@ -58,14 +58,9 @@ namespace BookNest.Controllers
             return Ok(metrics);
         }
 
-        // Today shows the clock time, yesterday shows "Yesterday", older shows the date.
-        private static string WhenText(DateTime time)
-        {
-            var today = DateTime.Today;
-            if (time.Date == today) return time.ToString("h:mm tt", CultureInfo.InvariantCulture);
-            if (time.Date == today.AddDays(-1)) return "Yesterday";
-            return time.ToDisplay();
-        }
+        // Every log line shows its date and clock time, e.g. "Dec 16, 2026, 9:20 AM"
+        private static string WhenText(DateTime time) =>
+            time.ToString("MMM d, yyyy, h:mm tt", CultureInfo.InvariantCulture);
 
         // ---------- Screen 17: Manage Staff ----------
 
@@ -191,20 +186,19 @@ namespace BookNest.Controllers
         [HttpDelete("members/{id:int}")]
         public async Task<IActionResult> DeleteMember(int id)
         {
-            const string historyMessage =
-                "This member has borrowing history, so the account cannot be deleted. Keep it deactivated instead.";
-
             var member = await _userRepository.GetMemberByIdAsync(id);
             if (member == null) return NotFound(new { message = "Member not found." });
 
             if (member.IsActive)
                 return Conflict(new { message = "Deactivate the member first, then you can delete the account." });
 
-            if (await _userRepository.MemberHasHistoryAsync(id))
-                return Conflict(new { message = historyMessage });
+            // A member who still has borrowed books cannot be deleted, active or not. Returned books do not matter.
+            if (await _userRepository.MemberHasOpenLoansAsync(id))
+                return Conflict(new { message = "Can't delete this member because he/she has borrowed books. The books must be returned first." });
 
+            // Their requests, fines, loan history and reservations are deleted with the account
             if (!await _userRepository.DeleteMemberAsync(id))
-                return Conflict(new { message = historyMessage });
+                return Conflict(new { message = "The member could not be deleted. Please try again." });
 
             await _activity.LogAsync(User.GetUserId(), $"Deleted member account of {member.FullName}");
             return Ok(new { id, message = "Member account deleted." });
