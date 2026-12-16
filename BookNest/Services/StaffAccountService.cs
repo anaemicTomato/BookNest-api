@@ -31,6 +31,8 @@ public class StaffAccountService(DatabaseConnection _context)
             return ServiceResult.Fail(400, "Enter the first name and the last name.");
         if (first.Length > PersonNames.MaxPart || last.Length > PersonNames.MaxPart || (middle?.Length ?? 0) > PersonNames.MaxPart)
             return ServiceResult.Fail(400, "Each name can have up to 50 characters.");
+        if (!PersonNames.AllValid(first, middle, last))
+            return ServiceResult.Fail(400, PersonNames.Rule);
         var fullName = PersonNames.Full(first, middle, last);
 
         if (string.IsNullOrWhiteSpace(email) ||
@@ -96,6 +98,8 @@ public class StaffAccountService(DatabaseConnection _context)
             return ServiceResult.Fail(400, "Enter the first name and the last name.");
         if (setParts && (first!.Length > PersonNames.MaxPart || last!.Length > PersonNames.MaxPart || (middle?.Length ?? 0) > PersonNames.MaxPart))
             return ServiceResult.Fail(400, "Each name can have up to 50 characters.");
+        if (setParts && !PersonNames.AllValid(first, middle, last))
+            return ServiceResult.Fail(400, PersonNames.Rule);
         if (string.IsNullOrWhiteSpace(fullName) || string.IsNullOrWhiteSpace(email) || role is null)
             return ServiceResult.Fail(400, "Fill in the name, email and role.");
         if (!email.Contains('@'))

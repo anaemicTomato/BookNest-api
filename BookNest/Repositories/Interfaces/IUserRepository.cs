@@ -29,7 +29,11 @@ namespace BookNest.Repositories.Interfaces
         // Any loan or reservation, past or present
         Task<bool> MemberHasHistoryAsync(int id);
 
-        // Deletes a deactivated member. false = the database refused (history appeared meanwhile).
+        // The member still has a borrowed book that was not returned
+        Task<bool> MemberHasOpenLoansAsync(int id);
+
+        // Deletes a deactivated member with their requests, fines, loan history and reservations (all or nothing).
+        // false = nothing was deleted.
         Task<bool> DeleteMemberAsync(int id);
     }
 }

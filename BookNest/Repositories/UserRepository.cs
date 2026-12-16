@@ -134,18 +134,43 @@ namespace BookNest.Repositories
             return await connection.ExecuteScalarAsync<int>(sql, new { Id = id }) > 0;
         }
 
-        public async Task<bool> DeleteMemberAsync(int id)
+        // True when the member still has a borrowed book that was not returned
+        public async Task<bool> MemberHasOpenLoansAsync(int id)
         {
-            var sql = "DELETE FROM [User] WHERE UserId = @Id AND [Role] = 'member' AND IsActive = 0";
+            var sql = "SELECT COUNT(*) FROM Loan WHERE UserId = @Id AND ReturnedAt IS NULL";
 
             using var connection = _db.CreateConnection();
+            return await connection.ExecuteScalarAsync<int>(sql, new { Id = id }) > 0;
+        }
+
+        // Deletes a deactivated member together with their requests, fines, loan history and reservations.
+        // All or nothing: if anything fails, nothing is deleted. The caller checks for open loans first.
+        public async Task<bool> DeleteMemberAsync(int id)
+        {
+            using var connection = _db.CreateConnection();
+            connection.Open();
+            using var tx = connection.BeginTransaction();
             try
             {
-                await connection.ExecuteAsync(sql, new { Id = id });
+                var p = new { Id = id };
+                await connection.ExecuteAsync("DELETE FROM LoanRequest WHERE UserId = @Id", p, tx);
+                await connection.ExecuteAsync("DELETE FROM Fine WHERE LoanId IN (SELECT LoanId FROM Loan WHERE UserId = @Id)", p, tx);
+                await connection.ExecuteAsync("DELETE FROM Loan WHERE UserId = @Id", p, tx);
+                await connection.ExecuteAsync("DELETE FROM Reservation WHERE UserId = @Id", p, tx);
+                await connection.ExecuteAsync("DELETE FROM ActivityLog WHERE UserId = @Id", p, tx);
+                var deleted = await connection.ExecuteAsync(
+                    "DELETE FROM [User] WHERE UserId = @Id AND [Role] = 'member' AND IsActive = 0", p, tx);
+                if (deleted == 0)
+                {
+                    tx.Rollback();
+                    return false;
+                }
+                tx.Commit();
                 return true;
             }
-            catch (SqlException ex) when (ex.Number == 547)   // a loan was created at the very same moment
+            catch (SqlException)
             {
+                tx.Rollback();
                 return false;
             }
         }

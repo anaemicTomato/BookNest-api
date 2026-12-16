@@ -5,6 +5,6 @@ namespace BookNest.DTOs
     {
         public string Who { get; set; } = string.Empty;
         public string What { get; set; } = string.Empty;
-        public string Time { get; set; } = string.Empty;   // "9:20 AM", "Yesterday" or "Nov 7, 2026"
+        public string Time { get; set; } = string.Empty;   // "Dec 16, 2026, 9:20 AM"
     }
 }
