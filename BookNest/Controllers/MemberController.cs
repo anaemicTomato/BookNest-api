@@ -54,16 +54,21 @@ namespace BookNest.Controllers
         public async Task<IActionResult> Dashboard()
         {
             var userId = User.GetUserId();
+            var rate = (await _settings.GetAsync()).FineRatePerDay;
 
-            var loans = await _loanRepository.GetCurrentByUserAsync(userId);
-            var unpaidFines = await _fineRepository.GetUnpaidTotalAsync(userId);
-            var arrivals = await _bookRepository.GetNewArrivalsAsync(6);
+            var loans = (await _loanRepository.GetCurrentByUserAsync(userId)).ToList();
+            var unpaidRecorded = await _fineRepository.GetUnpaidTotalAsync(userId);
+
+            // Accruing fines for books still out and overdue
+            var accruing = loans
+                .Where(l => l.DaysLeft < 0)
+                .Sum(l => Math.Abs(l.DaysLeft) * rate);
 
             return Ok(new
             {
-                unpaidFines,
+                unpaidFines = unpaidRecorded + accruing,
                 borrowed = loans.Adapt<List<BorrowedRowDTO>>().Select(ToJson),
-                newArrivals = arrivals.Adapt<List<ArrivalRowDTO>>(),
+                newArrivals = (await _bookRepository.GetNewArrivalsAsync(6)).Adapt<List<ArrivalRowDTO>>(),
             });
         }
 
@@ -101,11 +106,35 @@ namespace BookNest.Controllers
         public async Task<IActionResult> LoanStatus()
         {
             var userId = User.GetUserId();
+            var rate = (await _settings.GetAsync()).FineRatePerDay;
 
-            var deadlines = await _loanRepository.GetCurrentByUserAsync(userId);
+            var deadlines = (await _loanRepository.GetCurrentByUserAsync(userId)).ToList();
             var holds = await _reservationRepository.GetOpenByUserAsync(userId);
-            var fines = (await _fineRepository.GetUnpaidByUserAsync(userId))
-                .Adapt<List<FineRowDTO>>();
+
+            var recorded = (await _fineRepository.GetUnpaidByUserAsync(userId))
+                .Adapt<List<FineRowDTO>>()
+                .Select(f => new
+                {
+                    f.FineId,
+                    f.Title,
+                    f.Amount,
+                    f.DaysLate,
+                    isAccruing = false
+                });
+
+            // Live fines for still-borrowed overdue books (no Fine row yet)
+            var accruing = deadlines
+                .Where(l => l.DaysLeft < 0)
+                .Select(l => new
+                {
+                    FineId = 0,                         // not yet recorded
+                    Title = l.Title,
+                    Amount = Math.Abs(l.DaysLeft) * rate,
+                    DaysLate = Math.Abs(l.DaysLeft),
+                    isAccruing = true
+                });
+
+            var fines = recorded.Concat(accruing).ToList();
 
             return Ok(new
             {
@@ -113,7 +142,7 @@ namespace BookNest.Controllers
                 holds = holds.Adapt<List<HoldRowDTO>>(),
                 fines,
                 totalUnpaid = fines.Sum(f => f.Amount),
-                finePerDay = (await _settings.GetAsync()).FineRatePerDay,
+                finePerDay = rate,
             });
         }
 
@@ -121,5 +150,13 @@ namespace BookNest.Controllers
         [HttpPost("loans/{loanId:int}/return-request")]
         public async Task<IActionResult> RequestReturn(int loanId) =>
             (await _requests.RequestReturnAsync(User.GetUserId(), loanId)).ToActionResult();
+
+        [HttpDelete("borrow-requests/{requestId:int}")]
+        public async Task<IActionResult> CancelBorrowRequest(int requestId) =>
+            (await _requests.CancelBorrowAsync(User.GetUserId(), requestId)).ToActionResult();
+            
+        [HttpDelete("loans/{loanId:int}/return-request")]
+        public async Task<IActionResult> CancelReturnRequest(int loanId) =>
+            (await _requests.CancelReturnAsync(User.GetUserId(), loanId)).ToActionResult();
     }
 }
