@@ -87,6 +87,25 @@ public class LoanRequestService(DatabaseConnection _context, LoanService loans, 
         return ServiceResult.Ok(new { message = "Return request sent. Hand the book to the library desk." });
     }
 
+    // A member takes back a request that staff have not handled yet
+    public Task<ServiceResult> CancelBorrowAsync(int userId, int requestId) =>
+        CancelAsync(userId, "RequestId = @key AND [Type] = 'borrow'", requestId);
+
+    public Task<ServiceResult> CancelReturnAsync(int userId, int loanId) =>
+        CancelAsync(userId, "LoanId = @key AND [Type] = 'return'", loanId);
+
+    // "where" is always one of the two fixed strings above, never text from the user
+    private async Task<ServiceResult> CancelAsync(int userId, string where, int key)
+    {
+        using var db = _context.CreateConnection();
+        var removed = await db.ExecuteAsync(
+            $"DELETE FROM LoanRequest WHERE UserId = @userId AND [Status] = 'pending' AND {where}",
+            new { userId, key });
+
+        return removed == 0
+            ? ServiceResult.Fail(404, "This request was already handled by staff, so it can no longer be cancelled.")
+            : ServiceResult.Ok(new { message = "Request cancelled." });
+    }
     // The member's own pending borrow requests (My Books -> Borrow requests tab)
     public async Task<object> GetMyBorrowRequestsAsync(int userId)
     {
